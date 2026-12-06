@@ -21,14 +21,8 @@
 #                     (C#/Avalonia) and platform layers are not used: the
 #                     host classes in core/mesen/ take their place.
 #
-#   fujinet-firmware  Pinned to a public master-plus-one commit (TCP_NODELAY on
-#                     the BoIP socket, which a request/reply bus on loopback
-#                     needs), the same pin the INTV and 2600 apps use. The NES
-#                     bring-up branch (nes-bringup, pico/nes) changes nothing
-#                     under lib/, src/ or components_pc/, so the RS232 PC
-#                     runtime built here is identical either way; the one
-#                     thing the NES needs on top -- .nes recognised as a ROM
-#                     image to push -- is tools/fujinet/patches/0002.
+#   fujinet-firmware  Pinned to master, which recognises .nes as a ROM image
+#                     to push (lib/media/rom/NESROM).
 #
 # Resolution order:
 #   1. MESEN_SRC / FUJINET_SRC (cache variable or environment) -- an
@@ -54,14 +48,11 @@ find_package(Git QUIET)
 set(MESEN_COMMIT "50d19a426068f69dc19dfdbb4bfa1c3eb7ec219c")
 set(MESEN_URL "https://github.com/FujiNetWIFI/MesenCE")
 
-# fujinet-firmware, fork branch boip-idle-wait-on-nodelay (81f9fdb3c): the old
-# pin (c68e86303, tcp-protocol-disable-nagle: master plus TCP_NODELAY on the
-# BoIP listener's accepted socket) plus the BoIP idle-wait fix (PR #2247; idle
-# wakeups ~1000/s -> ~100/s). Temporary: moves back to master when #2247
-# merges. The commit lives only on the fork, hence the fork URL. Recorded in
-# three places -- here and in both flatpak manifests (build-aux/flatpak/*.yml).
-set(FUJINET_COMMIT "81f9fdb3ce7bd7af9ef507282782085ad18fc16c")
-set(FUJINET_URL "https://github.com/tschak909/fujinet-firmware")
+# fujinet-firmware master (a60742caf), which has TCP_NODELAY (#2568) and the
+# BoIP idle-wait fix (#2247). Recorded in three places -- here and in both
+# flatpak manifests (build-aux/flatpak/*.yml).
+set(FUJINET_COMMIT "a60742cafd06fe3b90ac100dbafc1c032f644ee1")
+set(FUJINET_URL "https://github.com/FujiNetWIFI/fujinet-firmware")
 
 # nes_provide_dependency(NAME <n> PATH <p> SENTINEL <file> OVERRIDE <VAR>
 #                           RESULT <out>
