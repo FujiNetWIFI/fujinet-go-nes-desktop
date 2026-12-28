@@ -331,7 +331,8 @@ GNOME and KDE apps on the computer.
 
 <!-- only: macos -->
 
-On a Mac this window is called **Settings** (in the app menu).
+On a Mac this window is called **Settings** (in the app menu), and has a
+pane for each of Machine, Display, Audio, Input and FujiNet.
 
 <!-- end -->
 
@@ -345,11 +346,16 @@ On Windows this window is called **Settings** (in the Machine menu).
 ## Machine settings
 
 - **Region**: *Auto*, *NTSC*, *PAL* or *Dendy* (setting `region`).
+
+<!-- context: prefs/Display -->
+## Display settings
+
 - **Aspect**: how the 256 × 240 picture is shaped: *Television (8:7
   pixels)* or *Square pixels* (setting `aspect`).
 - **Smooth scaling**: blend the pixels when the picture is stretched (setting
   `smooth`).
 
+<!-- context: prefs/Input -->
 ## Controller settings
 
 - **Player 1** and **Player 2**: what is plugged into each port: *NES
@@ -370,10 +376,12 @@ Controllers** shows the Controllers window. **Show bindings** in that window is
 remembered too (setting `controllers_show_bindings`). The keys and buttons are changed in the Controllers
 window (see [Changing the controls](#changing-the-controls)).
 
+<!-- context: prefs/Audio -->
 ## Audio settings
 
 - **Volume**: the output level, 0 to 100 (setting `volume`).
 
+<!-- context: prefs/FujiNet -->
 ## Host settings
 
 - **Enable FujiNet**: run the built-in FujiNet (setting `enable_fujinet`).

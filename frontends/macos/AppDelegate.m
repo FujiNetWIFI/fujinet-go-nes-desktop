@@ -11,6 +11,7 @@
 #import "KeyForward.h"
 #import "controllers/ControllersWindow.h"
 #import "debugger/DebuggerWindow.h"
+#import "SettingsWindow.h"
 #import "help/HelpWindow.h"
 
 #include <stdlib.h>
@@ -104,14 +105,10 @@
     unsigned _toastGeneration;
     NSUInteger _toastSerial;
 
-    NSMenuItem *_aspectItem;
+    NSMenuItem *_aspectItem, *_smoothItem;
 
-    NSWindow *_settingsWindow;
-    BOOL _sessionDirty;
-    NSTextField *_externalField;
-    NSPopUpButton *_padList, *_padPort, *_aspectPopup;
-    NSTimer *_settingsTimer;
-    unsigned _padGeneration;
+    NESSettingsWindow *_settings;
+    BOOL _terminating;
 
     NSWindow *_logWindow;
     NSTextView *_logView;
@@ -293,6 +290,7 @@
 - (void)applicationWillTerminate:(NSNotification *)note
 {
     (void)note;
+    _terminating = YES;
     /* Close the windows while the session is alive: AppKit closes them after
      * this returns, and their resign-key / will-close handlers use it. */
     _window.delegate = nil;
@@ -370,8 +368,8 @@
     [view addItem:[NSMenuItem separatorItem]];
     _aspectItem = [self item:view title:@"TV Aspect (8:7 pixels)" action:@selector(toggleAspect:) key:@""];
     [_aspectItem setState:(nessession_get_int(_session, "aspect", 0) == 0 ? NSControlStateValueOn : NSControlStateValueOff)];
-    NSMenuItem *sm = [self item:view title:@"Smooth Scaling" action:@selector(toggleSmooth:) key:@""];
-    [sm setState:(nessession_get_int(_session, "smooth", 0) ? NSControlStateValueOn : NSControlStateValueOff)];
+    _smoothItem = [self item:view title:@"Smooth Scaling" action:@selector(toggleSmooth:) key:@""];
+    [_smoothItem setState:(nessession_get_int(_session, "smooth", 0) ? NSControlStateValueOn : NSControlStateValueOff)];
     NSMenuItem *fs = [view addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
     [fs setKeyEquivalentModifierMask:NSEventModifierFlagControl | NSEventModifierFlagCommand];
     [viewItem setSubmenu:view];
@@ -551,333 +549,83 @@
 }
 
 - (void)toggleControllers:(id)sender { (void)sender; [NESControllersWindow toggleWithSession:_session]; }
-- (void)openControllersFromPrefs:(id)sender { (void)sender; [NESControllersWindow showWithSession:_session]; }
 
-/* Settings > Reset Controls: every key and pad binding back to its default. */
-- (void)resetControlsFromPrefs:(id)sender
-{
-    (void)sender;
-    nessession_bindings_reset(_session);
-    [NESControllersWindow refresh];
-    [self showToast:@"Controls reset to defaults"];
-}
 - (void)toggleDebugger:(id)sender { (void)sender; [NESDebuggerWindow toggleForSession:_session]; }
 
-- (void)setAspect:(int)aspect
+/* The picture and the View menu follow the settings. aspect 0: a TV's
+ * proportions (the default); 1: square pixels. */
+- (void)applyDisplay
 {
-    nessession_set_int(_session, "aspect", aspect);
-    [_display setTvAspect:aspect == 0];
-    [_aspectItem setState:(aspect == 0 ? NSControlStateValueOn : NSControlStateValueOff)];
-    if (_aspectPopup) [_aspectPopup selectItemAtIndex:aspect];
+    const BOOL tv = nessession_get_int(_session, "aspect", 0) == 0;
+    const BOOL smooth = nessession_get_int(_session, "smooth", 0) != 0;
+    [_display setTvAspect:tv];
+    [_display setSmooth:smooth];
+    [_aspectItem setState:(tv ? NSControlStateValueOn : NSControlStateValueOff)];
+    [_smoothItem setState:(smooth ? NSControlStateValueOn : NSControlStateValueOff)];
 }
 
 - (void)toggleAspect:(id)sender
 {
     (void)sender;
-    [self setAspect:nessession_get_int(_session, "aspect", 0) == 0 ? 1 : 0];
+    nessession_set_int(_session, "aspect", nessession_get_int(_session, "aspect", 0) == 0);
+    [self applyDisplay];
+    [_settings refreshDisplay];
 }
 
 - (void)toggleSmooth:(id)sender
 {
-    NSMenuItem *item = sender;
-    const BOOL on = ([item state] != NSControlStateValueOn);
-    [item setState:(on ? NSControlStateValueOn : NSControlStateValueOff)];
-    [_display setSmooth:on];
-    nessession_set_int(_session, "smooth", on ? 1 : 0);
-}
-
-/* ---- settings ----------------------------------------------------------------
- *
- * Same keys and defaults as the other frontends' Preferences, so a machine
- * configured in one comes up the same in another. Controllers, the analog
- * stick, the region (at the next power cycle), the picture and the volume
- * apply live; the host options restart the session when the window closes.
- */
-
-- (NSTextField *)sectionLabel:(NSString *)title
-{
-    NSTextField *label = [NSTextField labelWithString:title];
-    label.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
-    return label;
-}
-
-- (NSTextField *)note:(NSString *)text
-{
-    NSTextField *n = [NSTextField labelWithString:text];
-    n.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
-    n.textColor = NSColor.secondaryLabelColor;
-    return n;
-}
-
-- (NSPopUpButton *)popUpForKey:(const char *)key fallback:(int)def names:(const char *(*)(int))names
-{
-    NSPopUpButton *popup = [[NSPopUpButton alloc] init];
-    for (int i = 0; names(i); i++) [popup addItemWithTitle:[NSString stringWithUTF8String:names(i)]];
-    NSInteger current = nessession_get_int(_session, key, def);
-    if (current < 0 || current >= (NSInteger)popup.numberOfItems) current = def;
-    [popup selectItemAtIndex:current];
-    popup.identifier = @(key);
-    popup.target = self;
-    popup.action = @selector(settingChanged:);
-    return popup;
-}
-
-- (NSButton *)checkBoxForKey:(const char *)key title:(NSString *)title fallback:(int)def
-{
-    NSButton *box = [NSButton checkboxWithTitle:title target:self action:@selector(settingChanged:)];
-    box.state = nessession_get_int(_session, key, def) ? NSControlStateValueOn : NSControlStateValueOff;
-    box.identifier = @(key);
-    return box;
-}
-
-- (void)refreshPadList
-{
-    const NSInteger sel = _padList.indexOfSelectedItem;
-    [_padList removeAllItems];
-    const int n = nessession_gamepad_count(_session);
-    if (n == 0) [_padList addItemWithTitle:@"(no gamepads connected)"];
-    for (int i = 0; i < n; i++) {
-        char name[128];
-        const int eff = nessession_gamepad_effective_port(_session, i);
-        nessession_gamepad_name(_session, i, name, sizeof name);
-        /* Menu items with equal titles collapse; the index keeps them apart. */
-        [_padList addItemWithTitle:(eff >= 0
-            ? [NSString stringWithFormat:@"%d: %s  [player %d]", i + 1, name, eff + 1]
-            : [NSString stringWithFormat:@"%d: %s  [unused]", i + 1, name])];
-    }
-    if (sel >= 0 && sel < n) [_padList selectItemAtIndex:sel];
-    [self padSelected:nil];
-}
-
-- (void)padSelected:(id)sender
-{
     (void)sender;
-    const NSInteger sel = _padList.indexOfSelectedItem;
-    if (sel >= 0 && sel < nessession_gamepad_count(_session))
-        [_padPort selectItemAtIndex:nessession_gamepad_assignment(_session, (int)sel) + 1];
+    nessession_set_int(_session, "smooth", nessession_get_int(_session, "smooth", 0) == 0);
+    [self applyDisplay];
+    [_settings refreshDisplay];
 }
 
-- (void)padPortChanged:(id)sender
-{
-    (void)sender;
-    const NSInteger sel = _padList.indexOfSelectedItem;
-    if (sel >= 0 && sel < nessession_gamepad_count(_session))
-        nessession_gamepad_assign(_session, (int)sel, (int)_padPort.indexOfSelectedItem - 1);
-    [self refreshPadList];
-}
-
-- (void)volumeChanged:(NSSlider *)sender
-{
-    nessession_set_volume(_session, (int)sender.integerValue);
-}
-
-- (void)aspectChanged:(NSPopUpButton *)sender
-{
-    [self setAspect:(int)sender.indexOfSelectedItem];
-}
-
-- (void)settingChanged:(id)sender
-{
-    NSControl *control = sender;
-    const char *key = [control.identifier UTF8String];
-    int value;
-
-    if ([control isKindOfClass:[NSPopUpButton class]])
-        value = (int)((NSPopUpButton *)control).indexOfSelectedItem;
-    else
-        value = ((NSButton *)control).state == NSControlStateValueOn ? 1 : 0;
-
-    if (!strcmp(key, "port0_type") || !strcmp(key, "port1_type")) {
-        nessession_set_port_type(_session, key[4] == '1', value);
-        return;
-    }
-    if (!strcmp(key, "region")) {
-        nessession_set_region(_session, value);
-        return;
-    }
-    if (!strcmp(key, "keyboard")) {
-        nessession_set_keyboard(_session, value);
-        [self updateTitle];
-        return;
-    }
-    if (!strcmp(key, "analog_joystick")) {
-        nessession_set_analog(_session, value);
-        return;
-    }
-    nessession_set_int(_session, key, value);
-    if (!strcmp(key, "fujinet_external"))
-        _externalField.enabled = value != 0;
-    _sessionDirty = YES;
-}
-
-/* The external-FujiNet address: valid text (or none, meaning
- * 127.0.0.1:11506) is saved; anything else is shown in red and not saved. */
-- (BOOL)externalAddrValid
-{
-    NSString *text = [_externalField.stringValue
-        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    char host[64];
-    int port;
-    if (nessession_parse_hostport(text.UTF8String, host, sizeof host, &port) != 0) {
-        _externalField.textColor = NSColor.systemRedColor;
-        return NO;
-    }
-    _externalField.textColor = NSColor.controlTextColor;
-    if (strcmp(nessession_get_str(_session, "fujinet_external_addr", ""), text.UTF8String) != 0) {
-        nessession_set_str(_session, "fujinet_external_addr", text.UTF8String);
-        _sessionDirty = YES;
-    }
-    return YES;
-}
-
-- (void)externalAddrChanged:(id)sender
-{
-    (void)sender;
-    [self externalAddrValid];
-}
-
-/* A bad address keeps the Settings window open. */
-- (BOOL)windowShouldClose:(NSWindow *)sender
-{
-    if (sender != _settingsWindow) return YES;
-    [_settingsWindow makeFirstResponder:nil]; /* commit a field edit */
-    if (_externalField.enabled == NO || [self externalAddrValid]) return YES;
-    [self alert:@"That is not an address:port" text:@"Example: 127.0.0.1:11506"];
-    return NO;
-}
+/* ---- settings (SettingsWindow.m) --------------------------------------------- */
 
 - (void)showSettings:(id)sender
 {
     (void)sender;
-    if (_settingsWindow) {
-        [_settingsWindow makeKeyAndOrderFront:nil];
+    if (!_settings) {
+        __weak NESAppDelegate *weakSelf = self;
+        _settings = [[NESSettingsWindow alloc] initWithSession:_session];
+        _settings.onDisplay = ^{ [weakSelf applyDisplay]; };
+        _settings.onInput = ^{ [NESControllersWindow refresh]; };
+        _settings.onMachine = ^{ [weakSelf updateTitle]; };
+        _settings.onControls = ^(BOOL open) { [weakSelf controls:open]; };
+        _settings.onWebUI = ^{ [weakSelf openWebUI:nil]; };
+        _settings.onRestart = ^{ [weakSelf restartSession]; };
+    }
+    [_settings show];
+}
+
+/* The Settings window's Open Controllers and Reset Controls. */
+- (void)controls:(BOOL)open
+{
+    if (open) {
+        [NESControllersWindow showWithSession:_session];
         return;
     }
+    [NESControllersWindow refresh];
+    [self showToast:@"Controls reset to defaults"];
+}
 
-    _padList = [[NSPopUpButton alloc] init];
-    _padList.target = self;
-    _padList.action = @selector(padSelected:);
-    _padPort = [[NSPopUpButton alloc] init];
-    [_padPort addItemsWithTitles:@[@"Automatic", @"Player 1", @"Player 2"]];
-    _padPort.target = self;
-    _padPort.action = @selector(padPortChanged:);
-
-    _aspectPopup = [[NSPopUpButton alloc] init];
-    [_aspectPopup addItemsWithTitles:@[@"4:3 TV (8:7 pixels)", @"Square pixels"]];
-    [_aspectPopup selectItemAtIndex:(nessession_get_int(_session, "aspect", 0) ? 1 : 0)];
-    _aspectPopup.target = self;
-    _aspectPopup.action = @selector(aspectChanged:);
-
-    NSSlider *volume = [NSSlider sliderWithValue:nessession_get_int(_session, "volume", 100)
-                                        minValue:0 maxValue:100 target:self action:@selector(volumeChanged:)];
-    [volume.widthAnchor constraintEqualToConstant:220].active = YES;
-
-    NSStackView *padRow = [NSStackView stackViewWithViews:@[_padList, _padPort]];
-    padRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-
-    NSButton *openControllers = [NSButton buttonWithTitle:@"Open Controllers"
-                                                   target:self action:@selector(openControllersFromPrefs:)];
-    NSButton *resetControls = [NSButton buttonWithTitle:@"Reset Controls"
-                                                 target:self action:@selector(resetControlsFromPrefs:)];
-    NSStackView *controlsRow = [NSStackView stackViewWithViews:@[openControllers, resetControls]];
-    controlsRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-
-    _externalField = [NSTextField textFieldWithString:@(
-        nessession_get_str(_session, "fujinet_external_addr", ""))];
-    _externalField.placeholderString = @"127.0.0.1:11506";
-    _externalField.preferredMaxLayoutWidth = 240;
-    _externalField.enabled = nessession_get_int(_session, "fujinet_external", 0) != 0;
-    _externalField.target = self;
-    _externalField.action = @selector(externalAddrChanged:);
-    [_externalField.cell setSendsActionOnEndEditing:YES];
-
-    NSArray<NSArray<NSView *> *> *rows = @[
-        @[ [self sectionLabel:@"Machine"], [self note:@"region takes effect at the next power cycle"] ],
-        @[ [NSTextField labelWithString:@"Region"],
-           [self popUpForKey:"region" fallback:NES_REGION_AUTO names:nes_region_name] ],
-        @[ [NSTextField labelWithString:@"Picture"], _aspectPopup ],
-        @[ [self sectionLabel:@"Controllers"], [self note:@"applied immediately"] ],
-        @[ [NSTextField labelWithString:@"Player 1"],
-           [self popUpForKey:"port0_type" fallback:NES_CTRL_STANDARD names:nes_ctrl_type_name] ],
-        @[ [NSTextField labelWithString:@"Player 2"],
-           [self popUpForKey:"port1_type" fallback:NES_CTRL_STANDARD names:nes_ctrl_type_name] ],
-        @[ [NSTextField labelWithString:@""],
-           [self checkBoxForKey:"analog_joystick" title:@"Analog sticks drive the D-pad" fallback:1] ],
-        @[ [NSTextField labelWithString:@"Gamepads"], padRow ],
-        @[ [NSTextField labelWithString:@""], controlsRow ],
-        @[ [NSTextField labelWithString:@"Expansion port"],
-           [self popUpForKey:"keyboard" fallback:NES_KBD_NONE names:nes_keyboard_name] ],
-        @[ [NSTextField labelWithString:@"Volume"], volume ],
-        @[ [self sectionLabel:@"Host"], [self note:@"applied by restarting the session"] ],
-        @[ [NSTextField labelWithString:@""], [self checkBoxForKey:"enable_fujinet" title:@"Enable FujiNet" fallback:1] ],
-        @[ [NSTextField labelWithString:@""],
-           [self checkBoxForKey:"fujinet_external" title:@"Use external FujiNet" fallback:0] ],
-        @[ [NSTextField labelWithString:@"Address:port"], _externalField ],
-        @[ [NSTextField labelWithString:@""], [self checkBoxForKey:"enable_audio" title:@"Audio" fallback:1] ],
-        @[ [NSTextField labelWithString:@""], [self checkBoxForKey:"enable_gamepad" title:@"Gamepads" fallback:1] ],
-    ];
-
-    NSGridView *grid = [NSGridView gridViewWithViews:rows];
-    grid.rowSpacing = 8;
-    grid.columnSpacing = 12;
-    [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
-
-    NSStackView *root = [NSStackView stackViewWithViews:@[grid]];
-    root.orientation = NSUserInterfaceLayoutOrientationVertical;
-    root.alignment = NSLayoutAttributeLeading;
-    root.edgeInsets = NSEdgeInsetsMake(16, 16, 16, 16);
-
-    _settingsWindow = [[NSWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, 560, 560)
-                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
-    _settingsWindow.title = @"Settings";
-    _settingsWindow.releasedWhenClosed = NO;
-    _settingsWindow.delegate = self;
-    {
-        /* the settings over a strip with the Help button */
-        NSButton *helpBtn = NESHelpButton(@"prefs/Machine");
-        NSStackView *wrap = [NSStackView stackViewWithViews:@[root, helpBtn]];
-        wrap.orientation = NSUserInterfaceLayoutOrientationVertical;
-        wrap.alignment = NSLayoutAttributeLeading;
-        wrap.edgeInsets = NSEdgeInsetsMake(0, 16, 12, 16);
-        _settingsWindow.contentView = wrap;
-        NESSetHelpContext(_settingsWindow, @"prefs/Machine");
-    }
-    [_settingsWindow center];
-
-    _padGeneration = nessession_gamepad_generation(_session);
-    [self refreshPadList];
-    _settingsTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
-        (void)t;
-        const unsigned gen = nessession_gamepad_generation(self->_session);
-        if (gen != self->_padGeneration) { self->_padGeneration = gen; [self refreshPadList]; }
-    }];
-    [_settingsWindow makeKeyAndOrderFront:nil];
+- (void)restartSession
+{
+    if (_terminating) return;
+    nessession_start_opts opts;
+    nessession_settings_flush(_session);
+    nessession_default_opts(_session, &opts);
+    nessession_stop(_session);
+    if (nessession_start(_session, &opts) != 0)
+        [self alert:@"Could not start" text:@(nessession_last_error(_session))];
+    [self updateTitle];
 }
 
 - (void)windowWillClose:(NSNotification *)note
 {
-    if (note.object == _logWindow) {
-        [_logTimer invalidate];
-        _logTimer = nil;
-        return;
-    }
-    if (note.object != _settingsWindow) return;
-    [_settingsWindow makeFirstResponder:nil]; /* commit a field edit */
-    [_settingsTimer invalidate];
-    _settingsTimer = nil;
-    if (!_sessionDirty) return;
-    _sessionDirty = NO;
-
-    nessession_start_opts o;
-    nessession_settings_flush(_session);
-    nessession_default_opts(_session, &o);
-    nessession_stop(_session);
-    if (nessession_start(_session, &o) != 0)
-        [self alert:@"Could not start" text:[NSString stringWithUTF8String:nessession_last_error(_session)]];
-    [self updateTitle];
+    if (note.object != _logWindow) return;
+    [_logTimer invalidate];
+    _logTimer = nil;
 }
 
 /* ---- FujiNet console log ------------------------------------------------------- */
